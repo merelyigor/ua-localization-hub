@@ -2,7 +2,7 @@
   "schema_version": 1,
   "summary": "",
   "new": [],
-  "fixed": [],
+  "fixed": ["Хаб знаходить і встановлює локалізацію WWM у нову теку Package/HD/oversea/v2/locale, якщо вона підтверджена файлами гри."],
   "reliability": [],
   "performance": [],
   "changes": [],

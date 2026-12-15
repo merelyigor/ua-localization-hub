@@ -65,7 +65,7 @@ public sealed class WwmSteamDetector
                 var common = WwmGameDefinition.NormalizeInstallationRoot(Path.Combine(library, "steamapps", "common"));
                 var candidate = WwmGameDefinition.NormalizeInstallationRoot(Path.Combine(common, manifest!.InstallDir));
                 if (!IsWithin(candidate, common) || !_definition.TryGetWindowsLayout(candidate, out var layout)
-                    || !layout.HasFlag(WwmInstallationLayout.Package))
+                    || (layout & (WwmInstallationLayout.Package | WwmInstallationLayout.PackageV2)) == 0)
                     continue;
                 candidates[candidate] = new WwmDetectionResult(candidate, WwmInstallationSource.Steam, layout,
                     manifest.BuildId, Path.GetFullPath(manifestPath));
@@ -556,17 +556,18 @@ public sealed record WwmDetectionResult(
     public static WwmDetectionResult Ambiguous { get; } = new(null, WwmInstallationSource.UnknownWindows,
         WwmInstallationLayout.Unknown, null, null) { IsAmbiguous = true };
     public bool IsFound => GameRoot != null;
+    private WwmInstallationLayout PackageTarget => Layout.HasFlag(WwmInstallationLayout.PackageV2)
+        ? WwmInstallationLayout.PackageV2
+        : Layout & WwmInstallationLayout.Package;
+
     public WwmInstallationLayout TargetLayout => Source switch
     {
-        WwmInstallationSource.Steam or WwmInstallationSource.EpicGames when Layout.HasFlag(WwmInstallationLayout.Package)
-            => WwmInstallationLayout.Package,
-        WwmInstallationSource.OfficialLauncher when Layout.HasFlag(WwmInstallationLayout.LocalDataPatch)
-            => WwmInstallationLayout.LocalDataPatch,
+        WwmInstallationSource.Steam or WwmInstallationSource.EpicGames => PackageTarget,
+        WwmInstallationSource.OfficialLauncher => Layout & WwmInstallationLayout.LocalDataPatch,
         WwmInstallationSource.UnknownWindows when Layout.HasFlag(WwmInstallationLayout.LocalDataPatch)
-            && (!Layout.HasFlag(WwmInstallationLayout.Package) || IsOfficialLauncherRoot)
+            && (PackageTarget == WwmInstallationLayout.Unknown || IsOfficialLauncherRoot)
             => WwmInstallationLayout.LocalDataPatch,
-        WwmInstallationSource.UnknownWindows when Layout.HasFlag(WwmInstallationLayout.Package)
-            => WwmInstallationLayout.Package,
+        WwmInstallationSource.UnknownWindows => PackageTarget,
         _ => WwmInstallationLayout.Unknown
     };
     private bool IsOfficialLauncherRoot => EvidenceMarker == "official-launcher-folder-name"

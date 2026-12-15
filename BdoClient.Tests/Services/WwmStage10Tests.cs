@@ -1644,6 +1644,244 @@ public sealed class WwmStage10Tests
     }
 
     [Fact]
+    public async Task SteamV2Only_InstallsRestoresAndRollsBackToExactV2Files()
+    {
+        using var temp = new TestTemp();
+        var (steam, root) = CreateSteamRoot(temp.Root, "steam", "v2-game", "27220841");
+        var definition = WwmGameDefinition.Default;
+        Directory.Delete(Path.Combine(root, definition.LocaleRelativePath));
+        var targets = await CreatePackageV2MarkersAsync(root);
+        var original = await ReadTargetsAsync(root, targets);
+        var detection = new WwmSteamDetector(Logger, new[] { steam }).Detect();
+        Assert.Equal(WwmInstallationSource.Steam, detection.Source);
+        Assert.Equal(WwmInstallationLayout.PackageV2, detection.TargetLayout);
+
+        var archive = CreatePackage();
+        using var client = CreateClient(_ => new HttpResponseMessage(HttpStatusCode.OK)
+            { Content = new ByteArrayContent(archive) });
+        var paths = new AppPaths(Path.Combine(temp.Root, "app")).GetGamePersistencePaths("where-winds-meet");
+        paths.EnsureDirectories();
+        var store = new WwmStateStore(paths);
+        var service = new WwmInstallService(client, paths, store, Logger);
+        service.AfterTargetAppliedForTest = count =>
+        {
+            if (count == 1) throw new IOException("Synthetic first target failure.");
+        };
+        var failed = await service.InstallAsync(detection, CreatePackageMetadata(archive));
+        Assert.Equal(WwmMutationError.Mutation, failed.Error);
+        var rolledBack = await ReadTargetsAsync(root, targets);
+        Assert.Equal(original[0], rolledBack[0]);
+        Assert.Equal(original[1], rolledBack[1]);
+        Assert.Null(store.Load(out _));
+        Assert.Null(store.LoadJournal(out _));
+
+        service.AfterTargetAppliedForTest = null;
+        var installed = await service.InstallAsync(detection, CreatePackageMetadata(archive));
+        Assert.True(installed.IsSuccess, installed.Message);
+        var installedFiles = await ReadTargetsAsync(root, targets);
+        Assert.False(original[0].SequenceEqual(installedFiles[0]));
+        Assert.False(original[1].SequenceEqual(installedFiles[1]));
+        Assert.Equal("PackageV2", store.Load(out _)!.TargetLayout);
+        Assert.False(Directory.Exists(Path.Combine(root, definition.LocaleRelativePath)));
+
+        var restored = await service.RestorePreHubAsync(detection);
+        Assert.True(restored.IsSuccess, restored.Message);
+        var afterRestore = await ReadTargetsAsync(root, targets);
+        Assert.Equal(original[0], afterRestore[0]);
+        Assert.Equal(original[1], afterRestore[1]);
+        Assert.Null(store.Load(out _));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GamePatch_RemovesOldPackageTargetsAndReinstallStartsV2Cycle(bool manualRoot)
+    {
+        using var temp = new TestTemp();
+        var (steam, root) = CreateSteamRoot(temp.Root, "steam", "updated-game");
+        var definition = WwmGameDefinition.Default;
+        var detector = new WwmSteamDetector(Logger, manualRoot ? Array.Empty<string>() : new[] { steam });
+        WwmDetectionResult Detect() => manualRoot
+            ? detector.DescribeRoot(root, "manual-folder-selection")
+            : detector.Detect();
+        var archive = CreatePackage();
+        using var client = CreateClient(_ => new HttpResponseMessage(HttpStatusCode.OK)
+            { Content = new ByteArrayContent(archive) });
+        var paths = new AppPaths(Path.Combine(temp.Root, "app")).GetGamePersistencePaths("where-winds-meet");
+        paths.EnsureDirectories();
+        var store = new WwmStateStore(paths);
+        var service = new WwmInstallService(client, paths, store, Logger);
+        var first = await service.InstallAsync(Detect(), CreatePackageMetadata(archive));
+        Assert.True(first.IsSuccess, first.Message);
+        var oldState = await File.ReadAllBytesAsync(store.StateFile);
+        var manifest = Path.Combine(steam, "steamapps", "appmanifest_3564740.acf");
+        File.WriteAllText(manifest, (await File.ReadAllTextAsync(manifest)).Replace("25281753", "27220841"));
+        if (manualRoot)
+            File.WriteAllBytes(Path.Combine(root, definition.ExecutableRelativePath), new byte[] { 5, 6 });
+        var targets = await CreatePackageV2MarkersAsync(root);
+        var v2Originals = await ReadTargetsAsync(root, targets);
+
+        // Один старий файл ще на місці. Перехід не повинен скидати довірений стан.
+        File.Delete(Path.Combine(root, definition.ManagedRelativePaths[0]));
+        var detection = Detect();
+        Assert.Equal(WwmInstallationLayout.PackageV2, detection.TargetLayout);
+        var blocked = await service.InstallAsync(detection, CreatePackageMetadata(archive));
+        Assert.False(blocked.IsSuccess);
+        Assert.Equal(oldState, await File.ReadAllBytesAsync(store.StateFile));
+
+        File.Delete(Path.Combine(root, definition.ManagedRelativePaths[1]));
+        Directory.Delete(Path.Combine(root, definition.LocaleRelativePath));
+        Assert.True((await service.RecoverAsync(detection)).IsSuccess);
+        Assert.Equal(WwmInstalledStateKind.NeedsReinstall,
+            (await service.ResolveStateAsync(detection, CreatePackageMetadata(archive))).State);
+
+        using var badClient = CreateClient(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError));
+        var badPackage = await new WwmInstallService(badClient, paths, store, Logger)
+            .InstallAsync(detection, CreatePackageMetadata(archive));
+        Assert.Equal(WwmMutationError.Package, badPackage.Error);
+        Assert.Equal(oldState, await File.ReadAllBytesAsync(store.StateFile));
+
+        var installed = await service.InstallAsync(detection, CreatePackageMetadata(archive));
+        Assert.True(installed.IsSuccess, installed.Message);
+        Assert.Equal("PackageV2", store.Load(out _)!.TargetLayout);
+        Assert.Null(store.LoadJournal(out _));
+        Assert.False(Directory.Exists(Path.Combine(root, definition.LocaleRelativePath)));
+
+        var restored = await service.RestorePreHubAsync(detection);
+        Assert.True(restored.IsSuccess, restored.Message);
+        var restoredBytes = await ReadTargetsAsync(root, targets);
+        Assert.Equal(v2Originals[0], restoredBytes[0]);
+        Assert.Equal(v2Originals[1], restoredBytes[1]);
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    public async Task PackageV2Retirement_RestartPreservesUnrelatedSnapshot(bool stateCleared, bool otherCycle, bool afterRename)
+    {
+        using var temp = new TestTemp();
+        var (steam, root) = CreateSteamRoot(temp.Root, "steam", "v2-restart");
+        var definition = WwmGameDefinition.Default;
+        var detector = new WwmSteamDetector(Logger, new[] { steam });
+        var archive = CreatePackage();
+        using var client = CreateClient(_ => new HttpResponseMessage(HttpStatusCode.OK)
+            { Content = new ByteArrayContent(archive) });
+        var paths = new AppPaths(Path.Combine(temp.Root, "app")).GetGamePersistencePaths("where-winds-meet");
+        paths.EnsureDirectories();
+        var store = new WwmStateStore(paths);
+        var first = await new WwmInstallService(client, paths, store, Logger)
+            .InstallAsync(detector.Detect(), CreatePackageMetadata(archive));
+        Assert.True(first.IsSuccess, first.Message);
+        var state = store.Load(out _)!;
+        var oldTargets = definition.ManagedRelativePaths;
+        foreach (var target in oldTargets) File.Delete(Path.Combine(root, target));
+        Directory.Delete(Path.Combine(root, definition.LocaleRelativePath));
+        var newTargets = await CreatePackageV2MarkersAsync(root);
+        var originals = await ReadTargetsAsync(root, newTargets);
+        var detection = detector.Detect();
+        var journal = new WwmTransactionJournal
+        {
+            SchemaVersion = 2,
+            OperationId = Guid.NewGuid().ToString("N"),
+            Operation = WwmTransactionJournal.RetireMissingPackage,
+            PreviousStateExisted = true,
+            PreviousStateBase64 = Convert.ToBase64String(await File.ReadAllBytesAsync(store.StateFile)),
+            PreviousTargets = oldTargets.Select(relative => new WwmPreviousTarget { RelativePath = relative }).ToList(),
+            ExpectedAbsentTargets = oldTargets.ToList(),
+            ExpectedStateSha256 = "absent",
+            GameBuildId = detection.BuildId,
+            InstallationRoot = root,
+            TargetLayout = "Package",
+            InstallationFingerprint = WwmGameDefinition.ComputeInstallationFingerprint(root)
+        };
+        await store.WriteJournalAsync(journal);
+        if (stateCleared) await store.ClearAsync();
+        var snapshotPath = Path.Combine(store.SnapshotDirectory, "snapshot.json");
+        var retiredPath = store.SnapshotDirectory + ".retired-" + journal.OperationId;
+        if (afterRename) Directory.Move(store.SnapshotDirectory, retiredPath);
+        if (otherCycle)
+        {
+            File.WriteAllText(snapshotPath, (await File.ReadAllTextAsync(snapshotPath))
+                .Replace(state.PreHubSnapshotCycleId, Guid.NewGuid().ToString("N")));
+        }
+
+        var resumed = new WwmInstallService(client, paths, store, Logger);
+        var result = await resumed.RecoverAsync(detection);
+        Assert.Equal(!otherCycle, result.IsSuccess);
+        Assert.Equal(otherCycle, File.Exists(store.JournalFile));
+        Assert.Equal(!stateCleared || otherCycle, File.Exists(snapshotPath));
+        Assert.Equal(afterRename, Directory.Exists(retiredPath));
+        Assert.Equal(!stateCleared, File.Exists(store.StateFile));
+        var recoveredBytes = await ReadTargetsAsync(root, newTargets);
+        Assert.Equal(originals[0], recoveredBytes[0]);
+        Assert.Equal(originals[1], recoveredBytes[1]);
+        Assert.False(Directory.Exists(Path.Combine(root, definition.LocaleRelativePath)));
+    }
+
+    [Fact]
+    public async Task SteamV2CoexistsWithPackage_ResumesInterruptedLegacySnapshotBinding()
+    {
+        using var fixture = await CreateLegacyAutoDetectedFixtureAsync();
+        var store = fixture.Session.StateStore;
+        var state = store.Load(out _)!;
+        state.SchemaVersion = 2;
+        state.InstallationRoot = fixture.Root;
+        state.TargetLayout = "Package";
+        state.InstallationFingerprint = WwmGameDefinition.ComputeInstallationFingerprint(fixture.Root);
+        await store.SaveAsync(state);
+
+        var newTargets = await CreatePackageV2MarkersAsync(fixture.Root);
+        var originals = await ReadTargetsAsync(fixture.Root, newTargets);
+        var detection = fixture.Session.DetectGame();
+        Assert.Equal(WwmInstallationLayout.PackageV2, detection.TargetLayout);
+        Assert.True(detection.IsUniqueAutomaticSteamDetection);
+        var recovered = await fixture.Session.InstallService.RecoverAsync(detection);
+
+        Assert.True(recovered.IsSuccess, recovered.Message);
+        using var snapshot = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(store.SnapshotDirectory, "snapshot.json")));
+        Assert.Equal(2, snapshot.RootElement.GetProperty("schema_version").GetInt32());
+        Assert.Equal("Package", snapshot.RootElement.GetProperty("target_layout").GetString());
+        Assert.Equal(fixture.Installed, await ReadTargetsAsync(fixture.Root, fixture.Targets));
+        Assert.Equal(originals, await ReadTargetsAsync(fixture.Root, newTargets));
+    }
+
+    [Fact]
+    public async Task OfficialClientWithV2_KeepsLocalDataTargetAndEmptyV2DoesNotWin()
+    {
+        using var temp = new TestTemp();
+        var definition = WwmGameDefinition.Default;
+        var root = Path.Combine(temp.Root, "wwm_standard");
+        CreateGameMarkers(root);
+        var detector = new WwmSteamDetector(Logger, Array.Empty<string>());
+        Directory.CreateDirectory(Path.Combine(root, definition.PackageV2LocaleRelativePath));
+        Assert.Equal(WwmInstallationLayout.Package, detector.DescribeRoot(root, "manual-folder-selection").TargetLayout);
+
+        await CreatePackageV2MarkersAsync(root);
+        Directory.CreateDirectory(Path.Combine(root, definition.LocalDataPatchLocaleRelativePath));
+        var detection = detector.DescribeRoot(root, "manual-folder-selection");
+        Assert.True(detection.Layout.HasFlag(WwmInstallationLayout.PackageV2));
+        Assert.Equal(WwmInstallationLayout.LocalDataPatch, detection.TargetLayout);
+    }
+
+    private static async Task<string[]> CreatePackageV2MarkersAsync(string root)
+    {
+        var definition = WwmGameDefinition.Default;
+        var locale = Directory.CreateDirectory(Path.Combine(root, definition.PackageV2LocaleRelativePath));
+        File.WriteAllText(Path.Combine(locale.Parent!.FullName, "MANIFEST"), "synthetic");
+        var targets = definition.GetManagedRelativePaths(WwmInstallationLayout.PackageV2);
+        Assert.Equal(new[]
+        {
+            Path.Combine("Package", "HD", "oversea", "v2", "locale", "translate_words_map_en"),
+            Path.Combine("Package", "HD", "oversea", "v2", "locale", "translate_words_map_en_diff")
+        }, targets);
+        await File.WriteAllBytesAsync(Path.Combine(root, targets[0]), new byte[] { 0xA1, 0xA2 });
+        await File.WriteAllBytesAsync(Path.Combine(root, targets[1]), new byte[] { 0xB1, 0xB2 });
+        return targets;
+    }
+
+    [Fact]
     public async Task Install_MigratesPriorPackageCycleBeforeInstallingOfficialClientLayout()
     {
         using var temp = new TestTemp();
