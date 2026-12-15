@@ -54,9 +54,6 @@ public sealed class WwmInstallService
     {
         using var bindingScope = PushBinding(gameRoot, currentBuildId, explicitBinding);
         var binding = _bindingContext.Value!;
-        if (!_definition.IsMutationLayoutSafe(gameRoot, binding.Layout)) return WwmMutationResult.Failure(WwmMutationError.InvalidRoot, "Перевірена розкладка Where Winds Meet недоступна.");
-        var legacyBinding = await BindLegacyMetadataAsync(token).ConfigureAwait(false);
-        if (legacyBinding != null) return legacyBinding;
         WwmTransactionJournal? journal;
         string? error;
         try { journal = _store.LoadJournal(out error); }
@@ -66,6 +63,17 @@ public sealed class WwmInstallService
             return WwmMutationResult.Failure(WwmMutationError.RecoveryRequired, "Не вдалося безпечно перевірити журнал відновлення WWM.");
         }
         if (error != null) return WwmMutationResult.Failure(WwmMutationError.RecoveryRequired, "Журнал відновлення WWM пошкоджено; файли не змінювалися.");
+        if (journal?.Operation == WwmTransactionJournal.RetireMissingPackage)
+            return await RecoverMissingPackageRetirementAsync(gameRoot, binding, journal, token).ConfigureAwait(false);
+        if (!_definition.IsMutationLayoutSafe(gameRoot, binding.Layout)) return WwmMutationResult.Failure(WwmMutationError.InvalidRoot, "Перевірена розкладка Where Winds Meet недоступна.");
+        var legacyBinding = await BindLegacyMetadataAsync(token).ConfigureAwait(false);
+        if (legacyBinding != null) return legacyBinding;
+        if (journal?.SchemaVersion == 1)
+        {
+            journal = _store.LoadJournal(out error);
+            if (journal == null || error != null)
+                return WwmMutationResult.Failure(WwmMutationError.RecoveryRequired, "Не вдалося повторно перевірити журнал відновлення WWM.");
+        }
         if (journal == null)
             return await RecoverAbortedSnapshotCycleAsync(gameRoot, currentBuildId, token).ConfigureAwait(false);
 
@@ -129,17 +137,12 @@ public sealed class WwmInstallService
                 "Журнал відновлення WWM пошкоджено; файли не змінювалися."));
 
         if (journal != null
-            && journal.TargetLayout is nameof(WwmInstallationLayout.LocalDataPatch) or nameof(WwmInstallationLayout.Package)
+            && TryParseLayout(journal.TargetLayout, out var journalLayout)
             && TrySameFullPath(journal.InstallationRoot, detection.GameRoot!))
         {
             // Recover the exact layout recorded by the journal before using the currently
             // selected layout. This also handles interrupted legacy Package installs.
-            var journalLayout = journal.TargetLayout == nameof(WwmInstallationLayout.LocalDataPatch)
-                ? WwmInstallationLayout.LocalDataPatch
-                : WwmInstallationLayout.Package;
-            var legacyBinding = new WwmInstallationBinding(WwmGameDefinition.NormalizeInstallationRoot(detection.GameRoot!),
-                detection.Source, journalLayout, detection.BuildId,
-                WwmGameDefinition.ComputeInstallationFingerprint(detection.GameRoot!));
+            var legacyBinding = WwmInstallationBinding.FromDetection(detection, journalLayout);
             return RecoverAsync(detection.GameRoot!, detection.BuildId, token, legacyBinding);
         }
 
@@ -147,15 +150,22 @@ public sealed class WwmInstallService
         if (stateError != null)
             return Task.FromResult(WwmMutationResult.Failure(WwmMutationError.InvalidState,
                 "Стан WWM пошкоджено; встановлення та відновлення заблоковано."));
+        if (detection.Source == WwmInstallationSource.Steam && detection.TargetLayout == WwmInstallationLayout.PackageV2
+            && detection.Layout.HasFlag(WwmInstallationLayout.Package)
+            && (state?.SchemaVersion == 1 || journal?.SchemaVersion == 1))
+        {
+            var legacyPackage = WwmInstallationBinding.FromDetection(detection, WwmInstallationLayout.Package);
+            return RecoverAsync(detection.GameRoot!, detection.BuildId, token, legacyPackage);
+        }
         if (state != null
             && !string.Equals(state.TargetLayout, detection.TargetLayout.ToString(), StringComparison.Ordinal)
             && TrySameFullPath(state.InstallationRoot, detection.GameRoot!)
-            && Enum.TryParse<WwmInstallationLayout>(state.TargetLayout, out var stateLayout)
-            && stateLayout is WwmInstallationLayout.LocalDataPatch or WwmInstallationLayout.Package)
+            && TryParseLayout(state.TargetLayout, out var stateLayout))
         {
-            var previousBinding = new WwmInstallationBinding(WwmGameDefinition.NormalizeInstallationRoot(detection.GameRoot!),
-                detection.Source, stateLayout, detection.BuildId,
-                WwmGameDefinition.ComputeInstallationFingerprint(detection.GameRoot!));
+            var previousBinding = WwmInstallationBinding.FromDetection(detection, stateLayout);
+            if (journal == null && detection.TargetLayout == WwmInstallationLayout.PackageV2
+                && CanRetireMissingPackage(state, previousBinding))
+                return Task.FromResult(WwmMutationResult.Success());
             return RecoverAsync(detection.GameRoot!, detection.BuildId, token, previousBinding);
         }
 
@@ -175,38 +185,50 @@ public sealed class WwmInstallService
     {
         using var bindingScope = PushBinding(gameRoot, buildId, explicitBinding);
         var binding = _bindingContext.Value!;
-        if (binding.Layout is not (WwmInstallationLayout.Package or WwmInstallationLayout.LocalDataPatch))
+        if (!WwmGameDefinition.IsSingleLayout(binding.Layout))
             return WwmMutationResult.Failure(WwmMutationError.InvalidRoot, "Для Where Winds Meet не визначено цільову папку локалізації.");
         if (!_definition.IsMutationLayoutSafe(gameRoot, binding.Layout)) return WwmMutationResult.Failure(WwmMutationError.InvalidRoot, "Перевірена розкладка Where Winds Meet недоступна.");
         var state = _store.Load(out var stateError);
         if (stateError != null) return WwmMutationResult.Failure(WwmMutationError.InvalidState, "Стан WWM пошкоджено; встановлення заблоковано.");
+        WwmInstallationBinding? missingPackageBinding = null;
         if (state != null && !StateMatchesBinding(state, binding))
         {
             var migrationBinding = GetSameRootPreviousLayoutBinding(state, binding);
             if (migrationBinding == null)
                 return WwmMutationResult.Failure(WwmMutationError.InvalidState, "Збережений стан WWM належить іншій інсталяції або розкладці.");
-            var restoredPreviousLayout = await RestorePreHubAsync(gameRoot, buildId, cancellationToken, migrationBinding).ConfigureAwait(false);
-            if (!restoredPreviousLayout.IsSuccess)
-                return WwmMutationResult.Failure(restoredPreviousLayout.Error,
-                    $"Перед переходом на правильну папку треба безпечно прибрати попередню установку WWM. {restoredPreviousLayout.Message}");
-            state = null;
+            if (binding.Layout == WwmInstallationLayout.PackageV2 && CanRetireMissingPackage(state, migrationBinding))
+                missingPackageBinding = migrationBinding;
+            else
+            {
+                var restoredPreviousLayout = await RestorePreHubAsync(gameRoot, buildId, cancellationToken, migrationBinding).ConfigureAwait(false);
+                if (!restoredPreviousLayout.IsSuccess)
+                    return WwmMutationResult.Failure(restoredPreviousLayout.Error,
+                        $"Перед переходом на правильну папку треба безпечно прибрати попередню установку WWM. {restoredPreviousLayout.Message}");
+                state = null;
+            }
         }
-        if (state != null && IsStateStale(state, binding)) return WwmMutationResult.Failure(WwmMutationError.SnapshotStale, GetSnapshotStaleMessage(binding));
+        if (missingPackageBinding == null && state != null && IsStateStale(state, binding))
+            return WwmMutationResult.Failure(WwmMutationError.SnapshotStale, GetSnapshotStaleMessage(binding));
         var pendingJournal = _store.LoadJournal(out var journalError);
         if (journalError != null)
             return WwmMutationResult.Failure(WwmMutationError.RecoveryRequired, "Журнал відновлення WWM пошкоджено; встановлення заблоковано.");
         if (pendingJournal != null && TrySameFullPath(pendingJournal.InstallationRoot, binding.GameRoot)
-            && Enum.TryParse<WwmInstallationLayout>(pendingJournal.TargetLayout, out var journalLayout)
-            && journalLayout is WwmInstallationLayout.Package or WwmInstallationLayout.LocalDataPatch
+            && TryParseLayout(pendingJournal.TargetLayout, out var journalLayout)
             && journalLayout != binding.Layout)
         {
             var journalBinding = new WwmInstallationBinding(binding.GameRoot, binding.Source, journalLayout,
                 binding.BuildId, binding.Fingerprint);
             var journalRecovery = await RecoverAsync(gameRoot, buildId, cancellationToken, journalBinding).ConfigureAwait(false);
             if (!journalRecovery.IsSuccess) return journalRecovery;
+            pendingJournal = null;
         }
-        var recovered = await RecoverAsync(gameRoot, buildId, cancellationToken).ConfigureAwait(false);
-        if (!recovered.IsSuccess) return recovered;
+        if (missingPackageBinding == null)
+        {
+            var recovered = await RecoverAsync(gameRoot, buildId, cancellationToken).ConfigureAwait(false);
+            if (!recovered.IsSuccess) return recovered;
+        }
+        else if (pendingJournal != null)
+            return WwmMutationResult.Failure(WwmMutationError.RecoveryRequired, "Потрібно завершити попереднє відновлення WWM.");
 
         WwmStagedPackage staged;
         try { staged = await new WwmPackageService(_httpClient, _persistencePaths, _logger).DownloadAndStageAsync(package, cancellationToken).ConfigureAwait(false); }
@@ -219,6 +241,11 @@ public sealed class WwmInstallService
 
         try
         {
+            if (missingPackageBinding != null)
+            {
+                var retired = await RetireMissingPackageAsync(gameRoot, buildId, missingPackageBinding, cancellationToken).ConfigureAwait(false);
+                if (!retired.IsSuccess) return retired;
+            }
             state = _store.Load(out stateError);
             if (stateError != null)
                 return WwmMutationResult.Failure(WwmMutationError.InvalidState, "Стан WWM змінився або пошкоджений; встановлення заблоковано.");
@@ -249,7 +276,7 @@ public sealed class WwmInstallService
     {
         using var bindingScope = PushBinding(gameRoot, currentBuildId, explicitBinding);
         var binding = _bindingContext.Value!;
-        if (binding.Layout is not (WwmInstallationLayout.Package or WwmInstallationLayout.LocalDataPatch))
+        if (!WwmGameDefinition.IsSingleLayout(binding.Layout))
             return WwmMutationResult.Failure(WwmMutationError.InvalidRoot, "Для Where Winds Meet не визначено цільову папку локалізації.");
         if (!_definition.IsMutationLayoutSafe(gameRoot, binding.Layout)) return WwmMutationResult.Failure(WwmMutationError.InvalidRoot, "Перевірена розкладка Where Winds Meet недоступна.");
         var legacyBinding = await BindLegacyMetadataAsync(token).ConfigureAwait(false);
@@ -281,7 +308,7 @@ public sealed class WwmInstallService
     {
         using var bindingScope = PushBinding(gameRoot, currentBuildId, explicitBinding);
         var binding = _bindingContext.Value!;
-        if (binding.Layout is not (WwmInstallationLayout.Package or WwmInstallationLayout.LocalDataPatch))
+        if (!WwmGameDefinition.IsSingleLayout(binding.Layout))
             return (false, "Для Where Winds Meet не визначено цільову папку локалізації.");
         if (!_definition.IsMutationLayoutSafe(gameRoot, binding.Layout))
             return (false, "Відновлення оригіналу неможливе: перевірену теку гри не знайдено.");
@@ -328,8 +355,11 @@ public sealed class WwmInstallService
         if (state == null) return new(WwmInstalledStateKind.Unknown);
         if (!StateMatchesBinding(state, binding))
         {
-            if (GetSameRootPreviousLayoutBinding(state, binding) != null)
-                return new(WwmInstalledStateKind.NeedsReinstall, "Попередня версія Хабу встановила файли в іншу папку. Під час повторної установки старий стан буде безпечно відновлено.");
+            var previous = GetSameRootPreviousLayoutBinding(state, binding);
+            if (previous != null && (_definition.IsMutationLayoutSafe(gameRoot, previous.Layout)
+                || (binding.Layout == WwmInstallationLayout.PackageV2 && previous.Layout == WwmInstallationLayout.Package
+                    && OldPackageTargetsAreAbsent(gameRoot))))
+                return new(WwmInstalledStateKind.NeedsReinstall, "Розташування файлів локалізації WWM змінилося. Потрібне повторне встановлення.");
             return new(WwmInstalledStateKind.Modified, "Збережений стан належить іншій інсталяції або розкладці.");
         }
         if (IsStateStale(state, binding)) return new(WwmInstalledStateKind.Modified, GetSnapshotStaleMessage(binding));
@@ -604,6 +634,145 @@ public sealed class WwmInstallService
             _logger.Error($"WWM rollback completed but its journal could not be retired: {ex.Message}");
             return false;
         }
+    }
+
+    private bool CanRetireMissingPackage(WwmInstallationState state, WwmInstallationBinding binding)
+    {
+        if (binding.Layout != WwmInstallationLayout.Package || state.SchemaVersion != 2
+            || !StateMatchesBinding(state, binding) || !OldPackageTargetsAreAbsent(binding.GameRoot))
+            return false;
+        using var scope = PushBinding(binding.GameRoot, binding.BuildId, binding);
+        var snapshot = LoadPreHubSnapshot(out _);
+        return snapshot != null && snapshot.SchemaVersion == 2
+            && string.Equals(snapshot.CycleOperationId, state.PreHubSnapshotCycleId, StringComparison.Ordinal);
+    }
+
+    private bool OldPackageTargetsAreAbsent(string root)
+    {
+        if (!_definition.IsMutationLayoutSafe(root, WwmInstallationLayout.PackageV2)) return false;
+        try
+        {
+            foreach (var relative in _definition.ManagedRelativePaths)
+            {
+                if (!WwmGameDefinition.HasNoReparseComponents(root, relative)) return false;
+                try
+                {
+                    File.GetAttributes(Path.Combine(root, relative));
+                    return false;
+                }
+                catch (FileNotFoundException) { }
+                catch (DirectoryNotFoundException) { }
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return false;
+        }
+    }
+
+    private async Task<WwmMutationResult> RetireMissingPackageAsync(string root, string? buildId,
+        WwmInstallationBinding binding, CancellationToken token)
+    {
+        using var scope = PushBinding(root, buildId, binding);
+        try
+        {
+            var pending = _store.LoadJournal(out var journalError);
+            var state = _store.Load(out var stateError);
+            if (pending != null || journalError != null || stateError != null || state == null)
+                return WwmMutationResult.Failure(WwmMutationError.RecoveryRequired, "Попередню установку WWM треба перевірити перед переходом у нову теку.");
+
+            var previousState = await File.ReadAllBytesAsync(_store.StateFile, token).ConfigureAwait(false);
+            var previousJson = WwmStateStore.DecodeStateBytes(previousState);
+            if (!WwmStateStore.TryDeserializeState(previousJson, out var reread, out _)
+                || !CanRetireMissingPackage(reread!, binding))
+                return WwmMutationResult.Failure(WwmMutationError.InvalidState, "Стан попередньої установки WWM змінився.");
+            var oldPaths = binding.ManagedRelativePaths;
+            var journal = new WwmTransactionJournal
+            {
+                SchemaVersion = 2,
+                OperationId = Guid.NewGuid().ToString("N"),
+                Operation = WwmTransactionJournal.RetireMissingPackage,
+                PreviousStateExisted = true,
+                PreviousStateBase64 = Convert.ToBase64String(previousState),
+                PreviousTargets = oldPaths.Select(relative => new WwmPreviousTarget { RelativePath = relative }).ToList(),
+                ExpectedAbsentTargets = oldPaths.ToList(),
+                ExpectedStateSha256 = "absent",
+                GameBuildId = buildId,
+                InstallationRoot = binding.GameRoot,
+                TargetLayout = binding.Layout.ToString(),
+                InstallationFingerprint = binding.Fingerprint
+            };
+            await _store.WriteJournalAsync(journal, token).ConfigureAwait(false);
+            if (!OldPackageTargetsAreAbsent(root)
+                || !await MatchesPreviousOutcomeAsync(root, journal, token).ConfigureAwait(false))
+                return WwmMutationResult.Failure(WwmMutationError.RecoveryRequired, "Стан попередньої теки WWM змінився. Резервні дані збережено.");
+            await _store.ClearAsync(token).ConfigureAwait(false);
+            return await RecoverMissingPackageRetirementAsync(root, binding, journal, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return WwmMutationResult.Failure(WwmMutationError.Cancelled, "Перехід на нову теку WWM скасовано.");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or DecoderFallbackException)
+        {
+            _logger.Warning($"WWM metadata retirement failed: {ex.Message}");
+            return WwmMutationResult.Failure(WwmMutationError.RecoveryRequired, "Не вдалося завершити перехід на нову теку WWM.");
+        }
+    }
+
+    private async Task<WwmMutationResult> RecoverMissingPackageRetirementAsync(string root,
+        WwmInstallationBinding binding, WwmTransactionJournal journal, CancellationToken token)
+    {
+        try
+        {
+            if (JournalMatchesBinding(journal, binding) && OldPackageTargetsAreAbsent(root)
+                && TryReadRetirementPreviousState(journal, binding, out var previousState))
+            {
+                var snapshotPath = _store.SnapshotDirectory;
+                var snapshotPresent = true;
+                try
+                {
+                    var attributes = File.GetAttributes(snapshotPath);
+                    if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                        throw new InvalidDataException("WWM snapshot path is not a regular directory.");
+                }
+                catch (FileNotFoundException) { snapshotPresent = false; }
+                catch (DirectoryNotFoundException) { snapshotPresent = false; }
+                var snapshot = snapshotPresent ? LoadPreHubSnapshot(out _) : null;
+                var snapshotMatches = snapshot != null && snapshot.SchemaVersion == 2
+                    && snapshot.CycleOperationId == previousState!.PreHubSnapshotCycleId;
+
+                if (snapshotMatches && await MatchesPreviousOutcomeAsync(root, journal, token).ConfigureAwait(false))
+                {
+                    await _store.RetireJournalAsync(token).ConfigureAwait(false);
+                    return WwmMutationResult.Success();
+                }
+                if ((!snapshotPresent || snapshotMatches)
+                    && await MatchesExpectedOutcomeAsync(root, journal, token).ConfigureAwait(false))
+                {
+                    // Одне перейменування дає відновлювану межу навіть після переривання процесу.
+                    var retiredPath = snapshotPath + ".retired-" + journal.OperationId;
+                    if (snapshotPresent) Directory.Move(snapshotPath, retiredPath);
+                    await _store.RetireJournalAsync(CancellationToken.None).ConfigureAwait(false);
+                    if (snapshotPresent) DeleteDirectoryBestEffort(retiredPath);
+                    return WwmMutationResult.Success();
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or FormatException or DecoderFallbackException)
+        {
+            _logger.Warning($"WWM metadata retirement recovery failed: {ex.Message}");
+        }
+        return WwmMutationResult.Failure(WwmMutationError.RecoveryRequired, "Не вдалося перевірити перехід на нову теку WWM. Резервні дані збережено.");
+    }
+
+    private static bool TryReadRetirementPreviousState(WwmTransactionJournal journal,
+        WwmInstallationBinding binding, out WwmInstallationState? state)
+    {
+        var json = WwmStateStore.DecodeStateBytes(Convert.FromBase64String(journal.PreviousStateBase64));
+        return WwmStateStore.TryDeserializeState(json, out state, out _) && state!.SchemaVersion == 2
+            && StateMatchesBinding(state, binding);
     }
 
     private async Task<WwmMutationResult> RestoreSnapshotTransactionAsync(string gameRoot, string? buildId, WwmPreHubSnapshot snapshot, CancellationToken token)
@@ -1612,7 +1781,7 @@ public sealed class WwmInstallService
         if (explicitBinding != null)
         {
             if (!string.Equals(WwmGameDefinition.NormalizeInstallationRoot(explicitBinding.GameRoot), normalizedRoot, StringComparison.OrdinalIgnoreCase)
-                || explicitBinding.Layout is not (WwmInstallationLayout.Package or WwmInstallationLayout.LocalDataPatch)
+                || !WwmGameDefinition.IsSingleLayout(explicitBinding.Layout)
                 || explicitBinding.ManagedRelativePaths.Any(path => WwmStateStore.GetLayoutForPath(path) != explicitBinding.Layout))
                 throw new InvalidDataException("Invalid explicit WWM installation binding.");
             _bindingContext.Value = explicitBinding;
@@ -1654,21 +1823,24 @@ public sealed class WwmInstallService
     private WwmInstallationBinding? GetSameRootPreviousLayoutBinding(
         WwmInstallationState state, WwmInstallationBinding currentBinding)
     {
-        if (currentBinding.Source is not (WwmInstallationSource.UnknownWindows or WwmInstallationSource.OfficialLauncher)
-            || state.SchemaVersion != 2
+        if (state.SchemaVersion != 2
             || !WwmStateStore.IsValidBinding(state.InstallationRoot, state.TargetLayout, state.InstallationFingerprint,
                 state.Targets.Select(item => item.RelativePath).ToArray())
             || !TrySameFullPath(state.InstallationRoot, currentBinding.GameRoot)
-            || !Enum.TryParse<WwmInstallationLayout>(state.TargetLayout, out var previousLayout)
-            || previousLayout is not (WwmInstallationLayout.Package or WwmInstallationLayout.LocalDataPatch)
+            || !TryParseLayout(state.TargetLayout, out var previousLayout)
             || previousLayout == currentBinding.Layout
-            || !_definition.IsMutationLayoutSafe(currentBinding.GameRoot, previousLayout))
+            || (currentBinding.Source is WwmInstallationSource.Steam or WwmInstallationSource.EpicGames
+                && !(previousLayout == WwmInstallationLayout.Package && currentBinding.Layout == WwmInstallationLayout.PackageV2)))
             return null;
 
         return new WwmInstallationBinding(
-            WwmGameDefinition.NormalizeInstallationRoot(currentBinding.GameRoot), WwmInstallationSource.UnknownWindows,
+            currentBinding.GameRoot, currentBinding.Source,
             previousLayout, currentBinding.BuildId, currentBinding.Fingerprint);
     }
+
+    private static bool TryParseLayout(string? value, out WwmInstallationLayout layout)
+        => Enum.TryParse(value, out layout) && WwmGameDefinition.IsSingleLayout(layout)
+            && string.Equals(value, layout.ToString(), StringComparison.Ordinal);
 
     private static bool SnapshotMatchesBinding(WwmPreHubSnapshot snapshot, WwmInstallationBinding binding)
     {
@@ -2014,8 +2186,7 @@ public sealed class WwmInstallService
         RejectReparsePoint(normalizedRoot);
         var target = Path.GetFullPath(Path.Combine(normalizedRoot, relative));
         if (!target.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("WWM target escaped game root.");
-        var localeRelative = layout == WwmInstallationLayout.Package
-            ? WwmGameDefinition.Default.LocaleRelativePath : WwmGameDefinition.Default.LocalDataPatchLocaleRelativePath;
+        var localeRelative = WwmGameDefinition.Default.GetLocaleRelativePath(layout);
         var normalizedLocale = WwmGameDefinition.NormalizeInstallationRoot(Path.Combine(normalizedRoot, localeRelative));
         var locale = Path.EndsInDirectorySeparator(normalizedLocale) ? normalizedLocale : normalizedLocale + Path.DirectorySeparatorChar;
         if (!target.StartsWith(locale, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("WWM target escaped locale directory.");

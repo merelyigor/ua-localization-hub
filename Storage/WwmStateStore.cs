@@ -109,7 +109,7 @@ public sealed class WwmStateStore
                 if (string.IsNullOrWhiteSpace(validatedJournal.PreviousStateBase64))
                     throw new InvalidDataException("Previous WWM state payload is empty.");
                 var previousBytes = Convert.FromBase64String(validatedJournal.PreviousStateBase64);
-                var previousJson = new System.Text.UTF8Encoding(false, true).GetString(previousBytes);
+                var previousJson = DecodeStateBytes(previousBytes);
                 if (!TryDeserializeState(previousJson, out _, out _))
                     throw new InvalidDataException("Previous WWM state payload failed validation.");
             }
@@ -125,6 +125,9 @@ public sealed class WwmStateStore
             return null;
         }
     }
+
+    internal static string DecodeStateBytes(byte[] bytes)
+        => new System.Text.UTF8Encoding(false, true).GetString(bytes).TrimStart('\uFEFF');
 
     public async Task RetireJournalAsync(CancellationToken cancellationToken = default)
     {
@@ -175,6 +178,8 @@ public sealed class WwmStateStore
         var normalized = NormalizeRelative(path);
         if (WwmGameDefinition.Default.GetManagedRelativePaths(WwmInstallationLayout.Package).Contains(normalized, StringComparer.OrdinalIgnoreCase))
             return WwmInstallationLayout.Package;
+        if (WwmGameDefinition.Default.GetManagedRelativePaths(WwmInstallationLayout.PackageV2).Contains(normalized, StringComparer.OrdinalIgnoreCase))
+            return WwmInstallationLayout.PackageV2;
         if (WwmGameDefinition.Default.GetManagedRelativePaths(WwmInstallationLayout.LocalDataPatch).Contains(normalized, StringComparer.OrdinalIgnoreCase))
             return WwmInstallationLayout.LocalDataPatch;
         return WwmInstallationLayout.Unknown;
@@ -185,11 +190,12 @@ public sealed class WwmStateStore
         var layout = layoutName switch
         {
             nameof(WwmInstallationLayout.Package) => WwmInstallationLayout.Package,
+            nameof(WwmInstallationLayout.PackageV2) => WwmInstallationLayout.PackageV2,
             nameof(WwmInstallationLayout.LocalDataPatch) => WwmInstallationLayout.LocalDataPatch,
             _ => WwmInstallationLayout.Unknown
         };
         if (string.IsNullOrWhiteSpace(root) || !Path.IsPathFullyQualified(root) || paths == null
-            || layout is not (WwmInstallationLayout.Package or WwmInstallationLayout.LocalDataPatch)
+            || !WwmGameDefinition.IsSingleLayout(layout)
             || fingerprint is not { Length: 64 } || !fingerprint.All(Uri.IsHexDigit)) return false;
         var expected = WwmGameDefinition.Default.GetManagedRelativePaths(layout)
             .Select(NormalizeRelative).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -199,14 +205,16 @@ public sealed class WwmStateStore
 
     private static string[] AllManagedRelativePaths() =>
         WwmGameDefinition.Default.GetManagedRelativePaths(WwmInstallationLayout.Package)
-            .Concat(WwmGameDefinition.Default.GetManagedRelativePaths(WwmInstallationLayout.LocalDataPatch)).ToArray();
+            .Concat(WwmGameDefinition.Default.GetManagedRelativePaths(WwmInstallationLayout.LocalDataPatch))
+            .Concat(WwmGameDefinition.Default.GetManagedRelativePaths(WwmInstallationLayout.PackageV2)).ToArray();
 
     private static string? GetJournalValidationError(WwmTransactionJournal? journal)
     {
         if (journal == null) return "WWM transaction journal is empty.";
         if (journal.SchemaVersion is not (1 or 2 or 3)) return "WWM transaction journal schema is unsupported.";
         if (!Guid.TryParseExact(journal.OperationId, "N", out _)) return "WWM transaction journal operation id is invalid.";
-        if (journal.Operation is not ("install" or "restore")) return "WWM transaction journal operation is invalid.";
+        if (journal.Operation is not ("install" or "restore" or WwmTransactionJournal.RetireMissingPackage))
+            return "WWM transaction journal operation is invalid.";
         if (journal.PreviousTargets == null || journal.TargetManifest == null || journal.ExpectedAbsentTargets == null)
             return "WWM transaction journal target collections are missing.";
         if (journal.PreviousTargets.Count != 2) return "WWM transaction journal previous target count is invalid.";
@@ -235,6 +243,12 @@ public sealed class WwmStateStore
             return "WWM journal attribute-only target manifest is invalid.";
         if (journal.PreviousStateBase64 is null) return "WWM transaction journal previous state field is missing.";
         if (!ValidateJournalOutcome(journal)) return "WWM transaction journal expected outcome is invalid.";
+        if (journal.Operation == WwmTransactionJournal.RetireMissingPackage
+            && (journal.SchemaVersion != 2 || journal.TargetLayout != nameof(WwmInstallationLayout.Package)
+                || !journal.PreviousStateExisted || journal.CreatedPreHubSnapshot
+                || journal.PreviousTargets.Any(target => target.Existed)
+                || journal.TargetManifest.Count != 0 || journal.ExpectedStateSha256 != "absent"))
+            return "WWM metadata retirement journal is invalid.";
         var allPaths = journal.PreviousTargets.Select(item => item.RelativePath)
             .Concat(journal.TargetManifest.Select(item => item.RelativePath)).Concat(journal.ExpectedAbsentTargets)
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -260,6 +274,8 @@ public sealed class WwmStateStore
 
 public sealed class WwmTransactionJournal
 {
+    internal const string RetireMissingPackage = "retire-missing-package";
+
     [JsonPropertyName("schema_version")] public int SchemaVersion { get; set; } = 1;
     [JsonPropertyName("operation_id")] public string OperationId { get; set; } = "";
     [JsonPropertyName("operation")] public string Operation { get; set; } = "install";

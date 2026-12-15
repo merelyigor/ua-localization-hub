@@ -113,9 +113,10 @@ public partial class MainForm
     {
         if (_wwmSession == null || _gameRoot == null || _closing || IsDisposed || Disposing) return;
         var layout = _wwmSession.CurrentDetection.TargetLayout;
-        if (layout is not (WwmInstallationLayout.Package or WwmInstallationLayout.LocalDataPatch)) return;
-        var directory = Path.Combine(_gameRoot, layout == WwmInstallationLayout.Package
-            ? WwmGameDefinition.Default.LocaleRelativePath : WwmGameDefinition.Default.LocalDataPatchLocaleRelativePath);
+        if (!WwmGameDefinition.IsSingleLayout(layout)) return;
+        var directory = Path.Combine(_gameRoot, WwmGameDefinition.Default.GetLocaleRelativePath(layout));
+        if (_wwmFileWatcher != null && !string.Equals(_wwmFileWatcher.Path, directory, StringComparison.OrdinalIgnoreCase))
+            DisposeWwmFileMonitor();
         if (!Directory.Exists(directory)) return;
         if (_wwmFileWatcher == null)
         {
@@ -141,7 +142,7 @@ public partial class MainForm
     private void QueueWwmFileRefresh(string path)
     {
         var layout = _wwmSession?.CurrentDetection.TargetLayout ?? WwmInstallationLayout.Unknown;
-        if (layout is not (WwmInstallationLayout.Package or WwmInstallationLayout.LocalDataPatch)) return;
+        if (!WwmGameDefinition.IsSingleLayout(layout)) return;
         var expected = WwmGameDefinition.Default.GetManagedRelativePaths(layout)
             .Select(relative => Path.GetFullPath(Path.Combine(_gameRoot ?? "", relative)));
         if (!expected.Contains(Path.GetFullPath(path), StringComparer.OrdinalIgnoreCase)

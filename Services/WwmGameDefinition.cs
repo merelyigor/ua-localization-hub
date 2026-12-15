@@ -10,12 +10,9 @@ public sealed class WwmGameDefinition
     public string SteamAppId => "3564740";
     public string ExecutableRelativePath => Path.Combine("Engine", "Binaries", "Win64r", "wwm.exe");
     public string LocaleRelativePath => Path.Combine("Package", "HD", "oversea", "locale");
+    public string PackageV2LocaleRelativePath => Path.Combine("Package", "HD", "oversea", "v2", "locale");
     public string LocalDataPatchLocaleRelativePath => Path.Combine("LocalData", "Patch", "HD", "oversea", "locale");
-    public string[] ManagedRelativePaths => new[]
-    {
-        Path.Combine(LocaleRelativePath, "translate_words_map_en"),
-        Path.Combine(LocaleRelativePath, "translate_words_map_en_diff")
-    };
+    public string[] ManagedRelativePaths => GetManagedRelativePaths(WwmInstallationLayout.Package);
 
     /// <summary>Normalizes a Windows installation root without resolving links or changing filesystem identity.</summary>
     public static string NormalizeInstallationRoot(string path)
@@ -26,14 +23,20 @@ public sealed class WwmGameDefinition
         return TryGetWindowsLayout(path, out _);
     }
 
+    internal static bool IsSingleLayout(WwmInstallationLayout layout)
+        => layout is WwmInstallationLayout.Package or WwmInstallationLayout.PackageV2 or WwmInstallationLayout.LocalDataPatch;
+
+    internal string GetLocaleRelativePath(WwmInstallationLayout layout) => layout switch
+    {
+        WwmInstallationLayout.Package => LocaleRelativePath,
+        WwmInstallationLayout.PackageV2 => PackageV2LocaleRelativePath,
+        WwmInstallationLayout.LocalDataPatch => LocalDataPatchLocaleRelativePath,
+        _ => throw new InvalidDataException("A single supported WWM target layout is required.")
+    };
+
     public string[] GetManagedRelativePaths(WwmInstallationLayout layout)
     {
-        var locale = layout switch
-        {
-            WwmInstallationLayout.Package => LocaleRelativePath,
-            WwmInstallationLayout.LocalDataPatch => LocalDataPatchLocaleRelativePath,
-            _ => throw new InvalidDataException("A single supported WWM target layout is required.")
-        };
+        var locale = GetLocaleRelativePath(layout);
         return new[]
         {
             Path.Combine(locale, "translate_words_map_en"),
@@ -44,8 +47,7 @@ public sealed class WwmGameDefinition
     public bool IsMutationLayoutSafe(string? path, WwmInstallationLayout targetLayout)
     {
         if (!TryGetWindowsLayout(path, out var available)) return false;
-        return targetLayout is WwmInstallationLayout.Package or WwmInstallationLayout.LocalDataPatch
-            && available.HasFlag(targetLayout);
+        return IsSingleLayout(targetLayout) && available.HasFlag(targetLayout);
     }
 
     public static string ComputeInstallationFingerprint(string root)
@@ -70,6 +72,10 @@ public sealed class WwmGameDefinition
                 return false;
 
             if (HasSafeDirectory(root, LocaleRelativePath)) layout |= WwmInstallationLayout.Package;
+            if (HasSafeDirectory(root, PackageV2LocaleRelativePath)
+                && (HasSafeFile(root, Path.Combine("Package", "HD", "oversea", "v2", "MANIFEST"))
+                    || GetManagedRelativePaths(WwmInstallationLayout.PackageV2).All(relative => HasSafeFile(root, relative))))
+                layout |= WwmInstallationLayout.PackageV2;
             if (HasSafeDirectory(root, LocalDataPatchLocaleRelativePath)) layout |= WwmInstallationLayout.LocalDataPatch;
             return layout != WwmInstallationLayout.Unknown;
         }
@@ -83,13 +89,16 @@ public sealed class WwmGameDefinition
 
     public string GetBuildMarkerPath(string root) => Path.Combine(Path.GetDirectoryName(NormalizeInstallationRoot(root))!, "steamapps", $"appmanifest_{SteamAppId}.acf");
 
+    private static bool HasSafeFile(string root, string relativePath)
+        => HasNoReparseComponents(root, relativePath) && File.Exists(Path.Combine(root, relativePath));
+
     private static bool HasSafeDirectory(string root, string relativePath)
     {
         var path = Path.Combine(root, relativePath);
         return HasNoReparseComponents(root, relativePath) && Directory.Exists(path);
     }
 
-    private static bool HasNoReparseComponents(string root, string relativePath)
+    internal static bool HasNoReparseComponents(string root, string relativePath)
     {
         var current = root;
         if (IsReparsePoint(current)) return false;
@@ -116,7 +125,8 @@ public enum WwmInstallationLayout
 {
     Unknown = 0,
     Package = 1,
-    LocalDataPatch = 2
+    LocalDataPatch = 2,
+    PackageV2 = 4
 }
 
 public enum WwmInstallationSource
@@ -142,8 +152,14 @@ public sealed record WwmInstallationBinding(
     {
         if (!detection.IsMutationSupported || detection.GameRoot == null || detection.TargetLayout == WwmInstallationLayout.Unknown)
             throw new InvalidDataException("WWM detection does not identify one supported mutation target layout.");
-        return new WwmInstallationBinding(WwmGameDefinition.NormalizeInstallationRoot(detection.GameRoot), detection.Source, detection.TargetLayout,
-            detection.BuildId, WwmGameDefinition.ComputeInstallationFingerprint(detection.GameRoot))
+        return FromDetection(detection, detection.TargetLayout);
+    }
+
+    internal static WwmInstallationBinding FromDetection(WwmDetectionResult detection, WwmInstallationLayout layout)
+    {
+        var root = detection.GameRoot ?? throw new InvalidDataException("An identified WWM root is required.");
+        return new WwmInstallationBinding(WwmGameDefinition.NormalizeInstallationRoot(root), detection.Source, layout,
+            detection.BuildId, WwmGameDefinition.ComputeInstallationFingerprint(root))
         {
             LegacyPersistedRootEvidence = detection.PersistedGamePath,
             IsUniqueAutomaticSteamDetection = detection.IsUniqueAutomaticSteamDetection
