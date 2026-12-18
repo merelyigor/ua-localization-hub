@@ -1,6 +1,6 @@
 # Current Engineering Context
 
-Оновлено: 2026-11-24
+Оновлено: 2026-12-18
 
 ## Чинний процес — CODEX-OWNED
 
@@ -10,9 +10,9 @@ Harness: `pwsh -File scripts/Invoke-ProjectValidation.ps1 -Profile Docs|Code` (�
 
 Правила: `AGENTS.md` перетворено на always-on kernel + точний маршрут. Повні контракти лишаються в `docs/ai-workflow/DOMAIN_RULES.md` (hash-pinned у `rules-preservation.json`); у кореневому файлі залишено лише універсальні правила (мова, secrets, path safety, security, зміни, DoD, git, публічний репозиторій, заборони, сумніви, принцип) плюс навігацію до решти. `AGENTS.md` — 16 158 bytes / 324 рядки (було 26 105 / 431), у межі 32 768-byte budget. Усі 43 §-номери й усі 67 `§N.M` посилань збережені; зовнішні посилання (§14.2, §34.5, §41, §41.9) розв'язуються. Preservation, workflow, portable-rules, safety, harness і Docs profile пройшли; `check_rule_refs.py` по кореневому файлу лишив 2 хибні спрацювання на runtime-шляхи гри — ті самі, що й раніше.
 
-## WWM Package v2 (Unreleased)
+## v1.2.28 — RELEASED / PUBLIC VERIFIED / FINALIZED
 
-Додано підтримку нової теки локалізації Steam, підтвердженої Steam depot 3564741 для build 27220841. Install/restore використовують окрему прив’язку PackageV2, а перехід після видалення обох старих targets перевіряється окремою операцією над метаданими. Стару теку Package та пріоритет офіційних Standard/Lite збережено. Додано перевірене завершення schema-v1 metadata для PackageV2-only, узгоджено `ResolveStateAsync` з фактичною можливістю retirement і синхронізовано контрактні документи. Code profile: PASS, Release build 0 warnings / 0 errors, 1277/1277 тестів.
+Додано підтримку нової теки локалізації Steam `Package/HD/oversea/v2/locale`, підтвердженої Steam depot 3564741 для build 27220841. Install/restore використовують окрему прив’язку PackageV2, а перехід після видалення обох старих targets перевіряється окремою операцією над метаданими. Стару теку Package та пріоритет офіційних Standard/Lite збережено. Додано перевірене завершення schema-v1 metadata для PackageV2-only, узгоджено `ResolveStateAsync` з фактичною можливістю retirement і синхронізовано контрактні документи. Code profile: PASS, Release build 0 warnings / 0 errors, 1277/1277 тестів; `WwmStage10Tests` 132/132. Normal CI `50231936452` і RC `50232354390` пройшли на source SHA `96c1e4f4a0d0c46a42dd6e2cdd8fcf642665d99e`. Stable Release ID `487442447` опубліковано `2026-12-18T05:40:28Z`; live latest stable — `v1.2.28`. Обидва публічні ZIP-и незалежно завантажено й звірено з RC digests. Деталі: [`docs/releases/v1.2.28.md`](../releases/v1.2.28.md).
 
 ## v1.2.27 — RELEASED / PUBLIC VERIFIED / FINALIZED
 
@@ -84,13 +84,13 @@ The externally reviewed implementation `f35a9457fbd7294c02ff86de781fc46952a0e887
 
 Хаб Українізаторів BDO - WWM — Windows .NET 8 WinForms застосунок для українських локалізацій. BDO UA Translate для Black Desert Online та Winds4UA (W4U) для Where Winds Meet мають окремі production runtime sessions. Stage 11A detection/presentation і Stage 11B Windows multi-layout mutation **REVIEWED / ACCEPTED**.
 
-Останній стабільний реліз: **v1.2.27** (Release ID `457041575`), source SHA `51cceabe0b5d4ca0092005b786d0c3d043e7d961`; live latest — v1.2.27. Точні asset facts записані у [`docs/releases/v1.2.27.md`](../releases/v1.2.27.md).
+Останній стабільний реліз: **v1.2.28** (Release ID `487442447`), source SHA `96c1e4f4a0d0c46a42dd6e2cdd8fcf642665d99e`; live latest — v1.2.28. Точні asset facts записані у [`docs/releases/v1.2.28.md`](../releases/v1.2.28.md).
 
 v1.2.15 об'єднав узгоджену взаємодію BDO/WWM карток, обмежений повтор тимчасового GitHub asset 404 і зняття лише `ReadOnly` з наявних WWM LocalData override-файлів під час Package install. Поточний patch прибирає цю побічну зміну: UnknownWindows dual-layout обирає Package, а Package install і звичайне очищення тимчасових файлів не читають та не змінюють LocalData.
 
 Stage 11B та WWM API-driven compatibility UX/recovery corrections залишаються **REVIEWED / ACCEPTED**. RC #39/#40/#41/#42 не прийняті Owner smoke і не повинні повторно використовуватися; RC #43 прийнятий Owner smoke та опублікований як v1.2.11.
 
-Owner-approved PRIMARY roadmap `localization-hub-multigame` remains active. Stage 8B is **OPTIONAL / NOT STARTED**. v1.2.27 is **RELEASED / PUBLIC VERIFIED**. **Next implementation authorization: OWNER DECISION REQUIRED.** No Stage 11C or additional feature is inferred.
+Owner-approved PRIMARY roadmap `localization-hub-multigame` remains active. Stage 8B is **OPTIONAL / NOT STARTED**. v1.2.28 is **RELEASED / PUBLIC VERIFIED**. **Next implementation authorization: OWNER DECISION REQUIRED.** No Stage 11C or additional feature is inferred.
 
 ## Architecture Summary
 
