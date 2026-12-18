@@ -18,7 +18,7 @@ Owner задає goal/scope і publication intent. Звичайна implementati
 
 ## Чинне уточнення власника — WWM (2026-10-21)
 
-Цільова layout WWM обирається за фактичним клієнтом: доведені Steam/Epic → `Package/HD/oversea/locale/`; відомі каталоги офіційного клієнта (`wwm_standard`, `wwm_standart`, `wwm_lite`) з наявною LocalData layout → `LocalData/Patch/HD/oversea/locale/`; невідомі корені без Package layout → єдина наявна LocalData layout. Канонічний текст і джерела — DOMAIN_RULES §13.7, §13.10.
+Цільова layout WWM обирається за фактичним клієнтом: доведені Steam/Epic використовують підтверджену `Package/HD/oversea/v2/locale/`, якщо вона наявна, інакше `Package/HD/oversea/locale/`; відомі каталоги офіційного клієнта (`wwm_standard`, `wwm_standart`, `wwm_lite`) з наявною LocalData layout → `LocalData/Patch/HD/oversea/locale/`; невідомі корені без Package layout → єдина наявна LocalData layout. У невідомих dual-layout коренях пріоритет має підтверджена Package v2, потім Package. Канонічний текст — DOMAIN_RULES «Підтримка WWM Package v2» та історичні §13.7, §13.10.
 
 ## §1 🌍 Мова
 
