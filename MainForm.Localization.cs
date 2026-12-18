@@ -274,6 +274,7 @@ public partial class MainForm
     {
         var session = _wwmSession;
         if (session == null || IsUiWorkBlocked || _gameRoot == null || !session.MutationSupported || _wwmRecoveryBlocked) return;
+        if (!await EnsureLauncherUpdatedBeforeLocalizationAsync()) return;
         var installSucceeded = false;
         _operationInProgress = true;
         _operationCts = CancellationTokenSource.CreateLinkedTokenSource(_gameSessionCts?.Token ?? CancellationToken.None);
@@ -377,6 +378,8 @@ public partial class MainForm
         var session = _wwmSession;
         if (session == null || IsUiWorkBlocked || _gameRoot == null || !session.MutationSupported || _wwmRecoveryBlocked)
             return WwmMutationResult.Failure(WwmMutationError.InvalidRoot, "Встановлення для цієї версії Where Winds Meet не підтримується.");
+        if (!await EnsureLauncherUpdatedBeforeLocalizationAsync())
+            return WwmMutationResult.Failure(WwmMutationError.Cancelled, "Спочатку оновіть лаунчер.");
         _operationInProgress = true;
         _operationCts = CancellationTokenSource.CreateLinkedTokenSource(_gameSessionCts?.Token ?? CancellationToken.None);
         var token = _operationCts.Token;

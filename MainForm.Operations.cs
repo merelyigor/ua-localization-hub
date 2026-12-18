@@ -14,6 +14,7 @@ public partial class MainForm
     private async Task HandleInstallAsync()
     {
         if (_operationInProgress) return;
+        if (!await EnsureLauncherUpdatedBeforeLocalizationAsync()) return;
 
         string? finalMessage = null;
         string? installedAttemptSlug = null;
@@ -310,6 +311,7 @@ public partial class MainForm
             return;
         }
         if (_operationInProgress) return;
+        if (!await EnsureLauncherUpdatedBeforeLocalizationAsync()) return;
 
         string? finalMessage = null;
 

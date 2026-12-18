@@ -152,6 +152,63 @@ public partial class MainForm
         }
     }
 
+    private async Task<bool> EnsureLauncherUpdatedBeforeLocalizationAsync()
+    {
+        if (!_appVersionInfo.IsPublicRelease)
+            return true;
+        if (IsUiWorkBlocked || _closing || _updateHandoffInProgress || IsDisposed || Disposing)
+            return false;
+        if (_localizationGateInProgress)
+            return false;
+
+        _localizationGateInProgress = true;
+        try
+        {
+            if (_pendingUpdateCandidate == null)
+            {
+                RequestApplicationUpdateCheck();
+                var inFlightCheck = _updateCheckTask;
+                if (inFlightCheck != null && !inFlightCheck.IsCompleted)
+                {
+                    try
+                    {
+                        await inFlightCheck.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(true);
+                    }
+                    catch (TimeoutException)
+                    {
+                        _logger.Debug("Localization gate: application update check is still running; using the last known update state.");
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.Warning($"Localization gate: application update check failed: {ex.Message}");
+                    }
+                }
+            }
+
+            if (IsUiWorkBlocked || _closing || _updateHandoffInProgress || IsDisposed || Disposing)
+                return false;
+
+            var candidate = _pendingUpdateCandidate;
+            if (candidate == null)
+                return true;
+
+            var accepted = LauncherUpdateRequiredDialogForTest?.Invoke(candidate)
+                ?? LauncherUpdateRequiredDialog.Show(this, candidate);
+            if (!accepted)
+            {
+                _logger.Info($"Localization action blocked until launcher is updated to {candidate.TagName}.");
+                return false;
+            }
+
+            await HandleApplicationUpdateDownloadAsync().ConfigureAwait(true);
+            return false;
+        }
+        finally
+        {
+            _localizationGateInProgress = false;
+        }
+    }
+
     private async Task HandleApplicationUpdateDownloadAsync()
     {
         if (IsUiWorkBlocked) return;

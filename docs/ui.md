@@ -47,7 +47,7 @@
 - **gameSelectorComboBox** — native `DropDownList` selector «Активна гра»; production catalog містить лише «Black Desert Online», тому selector вимкнений, доки не з'явиться друга реальна runtime session.
 - **headerAccentLine** — акцентна лінія 2px.
 - **rightUtilityPanel** (праворуч):
-  - **updateButton** — «Оновити до vX.Y.Z». Прихований за замовчуванням; з'являється, коли знайдено candidate оновлення застосунку. Стани обчислюються через `UpdateButtonState.Compute(...)`; під час localization-операцій оновлення заблоковане (взаємовиключність, AGENTS §41.9).
+  - **updateButton** — «Оновити до vX.Y.Z». Прихований за замовчуванням; з'являється, коли знайдено candidate оновлення застосунку. Стани обчислюються через `UpdateButtonState.Compute(...)`; під час localization-операцій оновлення заблоковане (взаємовиключність, AGENTS §41.9). Якщо оновлення доступне, install/update/restore локалізації відкриває модальне вікно **«Оновіть лаунчер»**; кнопка «Оновити до vX.Y.Z» запускає self-update, «Скасувати» залишає локалізацію без змін.
   - **versionLabel** — поточна версія застосунку.
   - **uninstallHelpLink** — secondary link «Як видалити застосунок?», відкриває лише інформаційну підказку без змін EXE, AppData, реєстру чи файлів гри.
   - **logsButton** — іконка 32×32, tooltip «Відкрити папку журналів».

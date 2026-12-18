@@ -72,6 +72,129 @@ public sealed class MainFormLifecycleIntegrationTests
     }
 
     [Fact]
+    public async Task LocalizationInstall_WhenLauncherUpdateAvailable_ShowsUpdateDialogAndBlocksMutation()
+    {
+        var handler = MainFormTestFixture.CreateSingleModeApiHandler(395);
+        using var fixture = await MainFormTestFixture.StartAsync(handler, gamePatch: 395);
+        await fixture.WaitForStartupAsync();
+        await fixture.WaitForAsync(form => form.SelectedModeCardActionEnabledForTest);
+        var gameFile = BdoGameDefinition.Default.GetLocalizationFilePath(fixture.GameRoot);
+        var original = Encoding.UTF8.GetBytes("original localization");
+        await File.WriteAllBytesAsync(gameFile, original);
+        string? observedTag = null;
+        await fixture.ConfigureLauncherUpdateGateAsync("v1.2.29", candidate =>
+        {
+            observedTag = candidate.TagName;
+            return false;
+        });
+
+        await fixture.InstallForTestAsync();
+
+        Assert.Equal("v1.2.29", observedTag);
+        Assert.Equal(original, await File.ReadAllBytesAsync(gameFile));
+        Assert.DoesNotContain(handler.RequestPaths, path => path.StartsWith("/download/", StringComparison.Ordinal));
+        Assert.False(fixture.Form.IsOperationInProgress);
+    }
+
+    [Fact]
+    public async Task LocalizationInstall_WhenLauncherUpdateDialogAccepted_StartsUpdateAndSkipsLocalization()
+    {
+        var handler = MainFormTestFixture.CreateSingleModeApiHandler(395);
+        using var fixture = await MainFormTestFixture.StartAsync(handler, gamePatch: 395);
+        await fixture.WaitForStartupAsync();
+        await fixture.WaitForAsync(form => form.SelectedModeCardActionEnabledForTest);
+        var gameFile = BdoGameDefinition.Default.GetLocalizationFilePath(fixture.GameRoot);
+        var original = Encoding.UTF8.GetBytes("original localization");
+        await File.WriteAllBytesAsync(gameFile, original);
+        var dialogShown = false;
+        await fixture.ConfigureLauncherUpdateGateAsync("v1.2.29", _ =>
+        {
+            dialogShown = true;
+            return true;
+        });
+
+        await fixture.InstallForTestAsync();
+
+        Assert.True(dialogShown);
+        Assert.Equal(original, await File.ReadAllBytesAsync(gameFile));
+        Assert.DoesNotContain(handler.RequestPaths, path => path.StartsWith("/download/", StringComparison.Ordinal));
+        Assert.Contains(fixture.Logger.Warnings, line => line.Contains("Update staging failed", StringComparison.Ordinal));
+        Assert.False(fixture.Form.IsOperationInProgress);
+    }
+
+    [Fact]
+    public async Task LocalizationInstall_WhenFreshUpdateCheckFindsRelease_ShowsUpdateDialogAndBlocksMutation()
+    {
+        var githubRequests = 0;
+        const string updateJson = """
+            [
+              {"tag_name":"v1.2.2","draft":false,"prerelease":false,"published_at":"2026-01-01T00:00:00Z","assets":[]},
+              {"tag_name":"v1.2.29","draft":false,"prerelease":false,"published_at":"2026-12-18T00:00:00Z","assets":[{"name":"BDO-WWM-UAClient-v1.2.29-win-x64.zip","browser_download_url":"https://example.test/update.zip","size":1234,"state":"uploaded"}]}
+            ]
+            """;
+        var githubHandler = new MainFormTestHttpHandler((_, _) =>
+        {
+            var request = Interlocked.Increment(ref githubRequests);
+            return Task.FromResult(JsonResponse(HttpStatusCode.OK, request == 1 ? "[]" : updateJson));
+        });
+        var handler = MainFormTestFixture.CreateSingleModeApiHandler(395);
+        using var fixture = await MainFormTestFixture.StartAsync(
+            handler, gamePatch: 395, githubHandler: githubHandler);
+        await fixture.WaitForStartupAsync();
+        await fixture.WaitForAsync(form => form.SelectedModeCardActionEnabledForTest);
+        await fixture.WaitForApplicationUpdateCheckIdleAsync();
+        var gameFile = BdoGameDefinition.Default.GetLocalizationFilePath(fixture.GameRoot);
+        var original = Encoding.UTF8.GetBytes("original localization");
+        await File.WriteAllBytesAsync(gameFile, original);
+        string? observedTag = null;
+        await fixture.ConfigureLauncherUpdateGateAsync(null, candidate =>
+        {
+            observedTag = candidate.TagName;
+            return false;
+        });
+
+        await fixture.InstallForTestAsync();
+
+        Assert.Equal("v1.2.29", observedTag);
+        Assert.True(githubRequests >= 2);
+        Assert.Equal(original, await File.ReadAllBytesAsync(gameFile));
+        Assert.DoesNotContain(handler.RequestPaths, path => path.StartsWith("/download/", StringComparison.Ordinal));
+        Assert.False(fixture.Form.IsOperationInProgress);
+    }
+
+    [Fact]
+    public async Task WwmInstallAndRestore_WhenLauncherUpdateAvailable_ShowUpdateDialogAndDoNotMutate()
+    {
+        using var fixture = await MainFormTestFixture.StartAsync(
+            MainFormTestFixture.CreateSuccessfulApiHandler(),
+            includeWwm: true,
+            wwmHandlerFactory: MainFormTestFixture.CreateWwmApiHandlerFactory(CreateTinyWwmArchive()));
+        await fixture.WaitForStartupAsync();
+        await fixture.SelectGameAsync("where-winds-meet");
+        await fixture.WaitForSwitchCompletionAsync();
+        await fixture.WaitForAsync(form => form.SelectedGame.Id == "where-winds-meet"
+            && form.WwmInstallActionsEnabledForTest);
+        var observedTags = new List<string>();
+        await fixture.ConfigureLauncherUpdateGateAsync("v1.2.29", candidate =>
+        {
+            observedTags.Add(candidate.TagName);
+            return false;
+        });
+
+        var installCalls = 0;
+        await fixture.InvokeWwmInstallAsync("ukrainian", "default", _ =>
+        {
+            Interlocked.Increment(ref installCalls);
+            return Task.FromResult(WwmMutationResult.Success());
+        });
+        var restore = await fixture.InvokeWwmRestoreAsync();
+
+        Assert.Equal(0, installCalls);
+        Assert.Equal(WwmMutationError.Cancelled, restore.Error);
+        Assert.Equal(new[] { "v1.2.29", "v1.2.29" }, observedTags);
+    }
+
+    [Fact]
     public async Task SwitchingSyntheticGame_DrainsOldSessionAndPersistsSelection()
     {
         using var fixture = await MainFormTestFixture.StartAsync(
@@ -2405,7 +2528,8 @@ internal sealed class MainFormTestFixture : IDisposable
         bool wwmConfigWithoutGamePath,
         bool seedLegacyWwmState,
         string wwmSteamBuildId,
-        bool wwmInvalidConfigInitially)
+        bool wwmInvalidConfigInitially,
+        MainFormTestHttpHandler? githubHandler)
     {
         _bdoHandler = bdoHandler;
         _includeSyntheticSecondGame = includeSyntheticSecondGame;
@@ -2424,7 +2548,7 @@ internal sealed class MainFormTestFixture : IDisposable
         _wwmInvalidConfigInitially = wwmInvalidConfigInitially;
         if (includeWwm && wwmHandlerFactory == null)
             throw new ArgumentException("A WWM API handler factory is required when WWM is included.", nameof(wwmHandlerFactory));
-        _githubHandler = CreateSuccessfulGitHubHandler();
+        _githubHandler = githubHandler ?? CreateSuccessfulGitHubHandler();
         _root = Path.Combine(Path.GetTempPath(), "bdo-ua-mainform-tests", Guid.NewGuid().ToString("N"));
         _appPaths = new AppPaths(Path.Combine(_root, "appdata"));
         _appPaths.EnsureDirectories();
@@ -2801,14 +2925,15 @@ internal sealed class MainFormTestFixture : IDisposable
         bool wwmInvalidConfigInitially = false,
         bool seedLegacyWwmState = false,
         string wwmSteamBuildId = "25281753",
-        Func<MainFormTestFixture, Task>? beforeUiThreadStart = null)
+        Func<MainFormTestFixture, Task>? beforeUiThreadStart = null,
+        MainFormTestHttpHandler? githubHandler = null)
     {
         var fixture = new MainFormTestFixture(
             bdoHandler, startInBackground, exitWhenShown, seedReleaseFeedCache, gamePatch, applicationConfigJson,
             includeSyntheticSecondGame, includeWwm, wwmHandlerFactory, seedMalformedWwmJournal, wwmConfigJson,
             wwmHasSteamManifest, wwmUsesLocalDataPatchLayout, wwmGameMarkersPresent, wwmManualDirectoryEnumerator,
             wwmHasEpicManifest, wwmAlsoHasLocalDataPatchLayout, wwmConfigWithoutGamePath, seedLegacyWwmState,
-            wwmSteamBuildId, wwmInvalidConfigInitially);
+            wwmSteamBuildId, wwmInvalidConfigInitially, githubHandler);
         try
         {
             if (beforeUiThreadStart != null) await beforeUiThreadStart(fixture);
@@ -3002,6 +3127,9 @@ internal sealed class MainFormTestFixture : IDisposable
         await form.WaitForSwitchCompletionForTestAsync().WaitAsync(Timeout);
     }
 
+    internal async Task WaitForApplicationUpdateCheckIdleAsync()
+        => await WaitForAsync(form => !form.IsApplicationUpdateCheckInProgressForTest);
+
     internal async Task RunWwmInstallAsync(string slug, string variant, WwmMutationResult? result = null,
         Action<string, string>? confirmationObserved = null)
     {
@@ -3061,6 +3189,28 @@ internal sealed class MainFormTestFixture : IDisposable
                     System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
                     .SetValue(Form, candidate);
                 Form.ObserveApplicationUpdateNotificationForTest(tag);
+                completion.TrySetResult(null);
+            }
+            catch (Exception ex) { completion.TrySetException(ex); }
+        });
+        await completion.Task.WaitAsync(Timeout);
+    }
+
+    internal async Task ConfigureLauncherUpdateGateAsync(string? tag, Func<UpdateCandidate, bool> dialog)
+    {
+        var completion = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        PostToUi(() =>
+        {
+            try
+            {
+                var version = AppVersion.TryParseReleaseTag(tag);
+                var candidate = version.HasValue && !string.IsNullOrWhiteSpace(tag)
+                    ? new UpdateCandidate(version.Value, tag, new GitHubRelease { TagName = tag })
+                    : null;
+                typeof(MainForm).GetField("_pendingUpdateCandidate",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                    .SetValue(Form, candidate);
+                Form.LauncherUpdateRequiredDialogForTest = dialog;
                 completion.TrySetResult(null);
             }
             catch (Exception ex) { completion.TrySetException(ex); }

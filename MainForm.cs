@@ -85,6 +85,7 @@ public partial class MainForm : Form
     private bool _initializing;
     private bool _suppressModeChanged;
     private volatile bool _operationInProgress;
+    private bool _localizationGateInProgress;
     private bool _wwmManualDetectionInProgress;
     private bool _awaitingGameTestConfirmation;
     private volatile bool _closing;
@@ -440,6 +441,7 @@ public partial class MainForm : Form
     internal long GameSessionGeneration => _gameSessionGeneration;
     internal bool IsSwitchInProgress => _switchInProgress;
     internal bool IsOperationInProgress => _operationInProgress;
+    internal bool IsApplicationUpdateCheckInProgressForTest => _updateCheckTask != null && !_updateCheckTask.IsCompleted;
     private bool IsUiWorkBlocked => _operationInProgress || _wwmManualDetectionInProgress;
     internal Task WaitForSwitchCompletionForTestAsync() => _switchCompletion.Task;
     internal Task WaitForStartupCompletionForTestAsync() => _startupCompletion.Task;
@@ -518,6 +520,7 @@ public partial class MainForm : Form
     internal int InitialClientHeightForTest => _initialClientHeight;
     internal int ModeSectionHeightForTest => modeGroupBox.Height;
     internal Func<CurrentRelease, bool>? GameTestConfirmationForTest { get; set; }
+    internal Func<UpdateCandidate, bool>? LauncherUpdateRequiredDialogForTest { get; set; }
     internal Action<string>? LocalizationNotificationForTest { get; set; }
     internal Action<AppNotificationContent>? AppNotificationForTest { get; set; }
     internal void ObserveApplicationUpdateNotificationForTest(string? candidateTag)
