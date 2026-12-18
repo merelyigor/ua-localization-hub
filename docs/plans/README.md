@@ -7,7 +7,7 @@
 Selected local skills і root routing описані в `docs/ai-workflow/SKILLS.md`. Цей файл лишається канонічним продуктовим roadmap registry з одним PRIMARY. Виконавчі плани окремих багатокрокових/ризикових задач створюються DevStandard у [active/execution/README.md](active/execution/README.md) і не змінюють продуктовий Stage/authorization. Локальні hooks перевіряють зміни до commit/push; GitHub CI та release workflows залишаються обов'язковими.
 
 **Primary:** `localization-hub-multigame`
-**Current phase:** v1.2.28 — RELEASED / PUBLIC VERIFIED
+**Current phase:** v1.2.29 — RELEASED / PUBLIC VERIFIED
 **Next:** OWNER DECISION REQUIRED.
 **Implementation authorization:** NONE. No Stage 11C; Stage 8B is OPTIONAL / NOT STARTED.
 
@@ -15,11 +15,11 @@ Selected local skills і root routing описані в `docs/ai-workflow/SKILLS
 
 | Focus | ID | Plan | Current phase | Next |
 |---|---|---|---|---|
-| PRIMARY | `localization-hub-multigame` | [active/localization-hub-multigame.md](active/localization-hub-multigame.md) | v1.2.28 — released | OWNER DECISION REQUIRED |
+| PRIMARY | `localization-hub-multigame` | [active/localization-hub-multigame.md](active/localization-hub-multigame.md) | v1.2.29 — released | OWNER DECISION REQUIRED |
 
-Release cycles through `v1.2.28` are published and archived. Owner explicitly waived Architect review for v1.2.15–v1.2.19 and v1.2.21; v1.2.20 was an Owner-authorized notification test. No external acceptance is claimed for v1.2.28.
+Release cycles through `v1.2.29` are published and archived. Owner explicitly waived Architect review for v1.2.15–v1.2.19 and v1.2.21; v1.2.20 was an Owner-authorized notification test. No external acceptance is claimed for v1.2.29.
 
-Stage 9/10/11A/11B and prior accepted compatibility/migration corrections remain REVIEWED / ACCEPTED. v1.2.28 is published stable as Release ID `487442447` from source `96c1e4f4a0d0c46a42dd6e2cdd8fcf642665d99e`; facts are archived in `docs/releases/v1.2.28.md`. Stage 8B remains OPTIONAL / NOT STARTED. No implementation work is authorized; no Stage 11C is introduced.
+Stage 9/10/11A/11B and prior accepted compatibility/migration corrections remain REVIEWED / ACCEPTED. v1.2.29 is published stable as Release ID `487666613` from source `a24ab2f6a22de26d8c83984f7035b0496af023d4`; facts are archived in `docs/releases/v1.2.29.md`. Stage 8B remains OPTIONAL / NOT STARTED. No implementation work is authorized; no Stage 11C is introduced.
 
 ## Backlog
 
