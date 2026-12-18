@@ -157,8 +157,19 @@ public sealed class WwmInstallService
             var legacyPackage = WwmInstallationBinding.FromDetection(detection, WwmInstallationLayout.Package);
             return RecoverAsync(detection.GameRoot!, detection.BuildId, token, legacyPackage);
         }
-        if (state != null
-            && !string.Equals(state.TargetLayout, detection.TargetLayout.ToString(), StringComparison.Ordinal)
+        var currentBinding = detection.IsMutationSupported ? WwmInstallationBinding.FromDetection(detection) : null;
+        if (state != null && currentBinding != null && !StateMatchesBinding(state, currentBinding))
+        {
+            var previousBinding = GetSameRootPreviousLayoutBinding(state, currentBinding);
+            if (previousBinding != null)
+            {
+                if (journal == null && detection.TargetLayout == WwmInstallationLayout.PackageV2
+                    && CanRetireMissingPackage(state, previousBinding))
+                    return Task.FromResult(WwmMutationResult.Success());
+                return RecoverAsync(detection.GameRoot!, detection.BuildId, token, previousBinding);
+            }
+        }
+        else if (state != null && currentBinding == null
             && TrySameFullPath(state.InstallationRoot, detection.GameRoot!)
             && TryParseLayout(state.TargetLayout, out var stateLayout))
         {
@@ -348,6 +359,20 @@ public sealed class WwmInstallService
     {
         using var bindingScope = PushBinding(gameRoot, null, explicitBinding);
         var binding = _bindingContext.Value!;
+        if (binding.Layout == WwmInstallationLayout.PackageV2)
+        {
+            var legacyState = _store.Load(out var legacyStateError);
+            if (legacyStateError == null && legacyState?.SchemaVersion == 1)
+            {
+                var legacyJournal = _store.LoadJournal(out var legacyJournalError);
+                if (legacyJournalError == null && legacyJournal == null)
+                {
+                    var legacyPackage = GetSameRootPreviousLayoutBinding(legacyState, binding);
+                    if (legacyPackage != null && CanRetireMissingPackage(legacyState, legacyPackage))
+                        return new(WwmInstalledStateKind.NeedsReinstall, "Розташування файлів локалізації WWM змінилося. Потрібне повторне встановлення.");
+                }
+            }
+        }
         var legacyBinding = await BindLegacyMetadataAsync(token).ConfigureAwait(false);
         if (legacyBinding != null) return new(WwmInstalledStateKind.Modified, legacyBinding.Message);
         var state = _store.Load(out var error);
@@ -358,7 +383,7 @@ public sealed class WwmInstallService
             var previous = GetSameRootPreviousLayoutBinding(state, binding);
             if (previous != null && (_definition.IsMutationLayoutSafe(gameRoot, previous.Layout)
                 || (binding.Layout == WwmInstallationLayout.PackageV2 && previous.Layout == WwmInstallationLayout.Package
-                    && OldPackageTargetsAreAbsent(gameRoot))))
+                    && CanRetireMissingPackage(state, previous))))
                 return new(WwmInstalledStateKind.NeedsReinstall, "Розташування файлів локалізації WWM змінилося. Потрібне повторне встановлення.");
             return new(WwmInstalledStateKind.Modified, "Збережений стан належить іншій інсталяції або розкладці.");
         }
@@ -638,12 +663,12 @@ public sealed class WwmInstallService
 
     private bool CanRetireMissingPackage(WwmInstallationState state, WwmInstallationBinding binding)
     {
-        if (binding.Layout != WwmInstallationLayout.Package || state.SchemaVersion != 2
+        if (binding.Layout != WwmInstallationLayout.Package
             || !StateMatchesBinding(state, binding) || !OldPackageTargetsAreAbsent(binding.GameRoot))
             return false;
         using var scope = PushBinding(binding.GameRoot, binding.BuildId, binding);
         var snapshot = LoadPreHubSnapshot(out _);
-        return snapshot != null && snapshot.SchemaVersion == 2
+        return snapshot != null && snapshot.SchemaVersion == state.SchemaVersion
             && string.Equals(snapshot.CycleOperationId, state.PreHubSnapshotCycleId, StringComparison.Ordinal);
     }
 
@@ -740,7 +765,7 @@ public sealed class WwmInstallService
                 catch (FileNotFoundException) { snapshotPresent = false; }
                 catch (DirectoryNotFoundException) { snapshotPresent = false; }
                 var snapshot = snapshotPresent ? LoadPreHubSnapshot(out _) : null;
-                var snapshotMatches = snapshot != null && snapshot.SchemaVersion == 2
+                var snapshotMatches = snapshot != null && snapshot.SchemaVersion == previousState!.SchemaVersion
                     && snapshot.CycleOperationId == previousState!.PreHubSnapshotCycleId;
 
                 if (snapshotMatches && await MatchesPreviousOutcomeAsync(root, journal, token).ConfigureAwait(false))
@@ -771,7 +796,7 @@ public sealed class WwmInstallService
         WwmInstallationBinding binding, out WwmInstallationState? state)
     {
         var json = WwmStateStore.DecodeStateBytes(Convert.FromBase64String(journal.PreviousStateBase64));
-        return WwmStateStore.TryDeserializeState(json, out state, out _) && state!.SchemaVersion == 2
+        return WwmStateStore.TryDeserializeState(json, out state, out _) && state!.SchemaVersion is 1 or 2
             && StateMatchesBinding(state, binding);
     }
 
@@ -1823,6 +1848,23 @@ public sealed class WwmInstallService
     private WwmInstallationBinding? GetSameRootPreviousLayoutBinding(
         WwmInstallationState state, WwmInstallationBinding currentBinding)
     {
+        if (state.SchemaVersion == 1)
+        {
+            if (currentBinding.Layout != WwmInstallationLayout.PackageV2
+                || currentBinding.Source != WwmInstallationSource.Steam)
+                return null;
+            var legacyPackage = new WwmInstallationBinding(
+                WwmGameDefinition.NormalizeInstallationRoot(currentBinding.GameRoot),
+                WwmInstallationSource.Steam,
+                WwmInstallationLayout.Package,
+                currentBinding.BuildId,
+                currentBinding.Fingerprint)
+            {
+                LegacyPersistedRootEvidence = currentBinding.LegacyPersistedRootEvidence,
+                IsUniqueAutomaticSteamDetection = currentBinding.IsUniqueAutomaticSteamDetection
+            };
+            return StateMatchesBinding(state, legacyPackage) ? legacyPackage : null;
+        }
         if (state.SchemaVersion != 2
             || !WwmStateStore.IsValidBinding(state.InstallationRoot, state.TargetLayout, state.InstallationFingerprint,
                 state.Targets.Select(item => item.RelativePath).ToArray())
@@ -1835,7 +1877,11 @@ public sealed class WwmInstallService
 
         return new WwmInstallationBinding(
             currentBinding.GameRoot, currentBinding.Source,
-            previousLayout, currentBinding.BuildId, currentBinding.Fingerprint);
+            previousLayout, currentBinding.BuildId, currentBinding.Fingerprint)
+        {
+            LegacyPersistedRootEvidence = currentBinding.LegacyPersistedRootEvidence,
+            IsUniqueAutomaticSteamDetection = currentBinding.IsUniqueAutomaticSteamDetection
+        };
     }
 
     private static bool TryParseLayout(string? value, out WwmInstallationLayout layout)

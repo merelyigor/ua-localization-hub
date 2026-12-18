@@ -12,7 +12,7 @@ Harness: `pwsh -File scripts/Invoke-ProjectValidation.ps1 -Profile Docs|Code` (�
 
 ## WWM Package v2 (Unreleased)
 
-Додано підтримку нової теки локалізації Steam, підтвердженої Steam depot 3564741 для build 27220841. Install/restore використовують окрему прив’язку PackageV2, а перехід після видалення обох старих targets перевіряється окремою операцією над метаданими. Стару теку Package та пріоритет офіційних Standard/Lite збережено.
+Додано підтримку нової теки локалізації Steam, підтвердженої Steam depot 3564741 для build 27220841. Install/restore використовують окрему прив’язку PackageV2, а перехід після видалення обох старих targets перевіряється окремою операцією над метаданими. Стару теку Package та пріоритет офіційних Standard/Lite збережено. Додано перевірене завершення schema-v1 metadata для PackageV2-only, узгоджено `ResolveStateAsync` з фактичною можливістю retirement і синхронізовано контрактні документи. Code profile: PASS, Release build 0 warnings / 0 errors, 1277/1277 тестів.
 
 ## v1.2.27 — RELEASED / PUBLIC VERIFIED / FINALIZED
 

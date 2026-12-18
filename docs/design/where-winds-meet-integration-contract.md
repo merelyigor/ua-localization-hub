@@ -198,6 +198,12 @@ This Owner-authorized change supersedes both the earlier unconditional interim p
 
 Historical Stage 9 observations and prior confirmation-policy decisions remain as recorded; this section describes the current implementation.
 
+### Current Package v2 target (2026-12-15)
+
+This correction supersedes the Package-only target lists in the earlier Stage 9 and Stage 11A/11B sections below. Detection accepts `Package/HD/oversea/v2/locale/` when that real directory is confirmed by `Package/HD/oversea/v2/MANIFEST` or both managed EN files. `Package/HD/oversea/locale/` and `LocalData/Patch/HD/oversea/locale/` remain supported. Steam and Epic prefer confirmed PackageV2 and fall back to Package; known official-client directory names with LocalData keep LocalData; unknown roots prefer PackageV2, then Package, and use the single LocalData layout only when no Package layout is available.
+
+PackageV2 has its own root/layout/target binding in state, snapshot and journal. A trusted prior Package cycle whose two targets are absent may retire its metadata only after the exact root/layout/cycle is verified and no active journal remains; the new cycle starts with a fresh PackageV2 snapshot. Legacy schema-v1 state/snapshot metadata follows the same retirement path only when the unique manifest-proven Steam root, cycle linkage and backup integrity are proven. The validated ZIP remains Package-relative; entries are mapped to the selected target after staging.
+
 ### Legacy journal committed-outcome preservation
 
 Before legacy schema migration, an active journal's complete original outcome is evaluated using the exact persisted-state SHA and all expected target manifests, after root/cycle ownership and integrity checks. An already committed install journal is rebound to the hash of the migrated state before state replacement, keeping subsequent recovery on the cleanup-only path. A committed restore retains its expected-absent state and does not manufacture a state; incomplete transactions keep rollback behavior. This correction changes Hub metadata only and does not mutate managed game targets.
